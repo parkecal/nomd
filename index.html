@@ -424,14 +424,23 @@
 
   /* ---------- Synced scrolling (one scroll drives both panes) ---------- */
 
-  let syncing = false;
+  // Only the pane the user is driving pushes its position to the other. The
+  // scroll event our own write triggers on the follower is ignored, so the
+  // panes can't bounce a position back and forth. (Safari fires that echo
+  // late and rounds scrollTop to whole pixels, which made the page creep up.)
+  let activePane = editor;
   function syncScroll(from, to) {
-    if (syncing) return;
-    syncing = true;
+    if (from !== activePane) return;
     const fromMax = from.scrollHeight - from.clientHeight;
     const toMax = to.scrollHeight - to.clientHeight;
-    to.scrollTop = fromMax > 0 ? (from.scrollTop / fromMax) * toMax : 0;
-    requestAnimationFrame(() => { syncing = false; });
+    const ratio = fromMax > 0 ? Math.min(Math.max(from.scrollTop / fromMax, 0), 1) : 0;
+    const target = Math.round(ratio * toMax);
+    if (Math.abs(to.scrollTop - target) >= 1) to.scrollTop = target;
+  }
+  for (const pane of [editor, preview]) {
+    for (const ev of ['pointerenter', 'pointerdown', 'touchstart', 'wheel', 'focus', 'keydown']) {
+      pane.addEventListener(ev, () => { activePane = pane; }, { passive: true });
+    }
   }
   editor.addEventListener('scroll', () => syncScroll(editor, preview));
   preview.addEventListener('scroll', () => syncScroll(preview, editor));
