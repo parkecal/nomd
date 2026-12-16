@@ -108,7 +108,7 @@
     padding: 24px 28px;
   }
   #editor {
-    background: var(--bg);
+    background: var(--panel);
     border: none;
     border-right: 1px solid var(--border);
     color: var(--text);
@@ -120,7 +120,7 @@
     white-space: pre-wrap;
     caret-color: var(--accent);
   }
-  #preview { background: var(--panel); line-height: 1.7; font-size: 15px; }
+  #preview { background: var(--bg); line-height: 1.7; font-size: 15px; }
 
   /* Preview typography */
   #preview h1, #preview h2 { border-bottom: 1px solid var(--border); padding-bottom: .3em; }
@@ -299,33 +299,117 @@
     return out.replace(/\uE000(\d+)\uE000/g, (_, i) => codeSpans[+i]);
   }
 
-  function render(md) {
-    const lines = md.replace(/\r\n?/g, '\n').split('\n');
-    const html = [];
-    let i = 0;
+  // CommonMark list item: up to 3 spaces of indent, a bullet (- * +) or a
+  // 1–9 digit number ending in . or ), then spaces or the end of the line.
+  const LIST_ITEM = /^( {0,3})([-*+]|\d{1,9}[.)])( +|$)(.*)$/;
+  const isHr = l => /^ {0,3}([-*_])( *\1){2,} *$/.test(l);
+  const isFence = l => /^ {0,3}```/.test(l);
+  // Blocks that end a paragraph. Per CommonMark, only a bullet or a list
+  // starting at 1 can interrupt one, so "in 2024. we..." stays plain text.
+  function interruptsParagraph(l) {
+    if (/^ {0,3}(```|#{1,6}(\s|$)|>)/.test(l) || isHr(l)) return true;
+    const m = l.match(LIST_ITEM);
+    return !!m && m[4] !== '' && (!/\d/.test(m[2]) || /^1[.)]$/.test(m[2]));
+  }
+  // Expand leading tabs to 4-column tab stops, as CommonMark does
+  function expandIndent(l) {
+    return l.replace(/^[ \t]+/, ws => {
+      let col = 0;
+      for (const ch of ws) col += ch === '\t' ? 4 - col % 4 : 1;
+      return ' '.repeat(col);
+    });
+  }
 
-    function listBlock(ordered) {
-      const itemRe = ordered ? /^\s*\d+[.)]\s+(.*)$/ : /^\s*[-*+]\s+(.*)$/;
+  // Paragraphs are kept as { p } so a tight list can render them without <p>
+  function joinBlocks(blocks, tight) {
+    return blocks.map(b => typeof b === 'string' ? b : tight ? b.p : '<p>' + b.p + '</p>').join('\n');
+  }
+  function render(md) {
+    return joinBlocks(parseBlocks(md).blocks, false);
+  }
+
+  // Returns the document's blocks, and gap: whether a blank line separated
+  // two of them (which, inside a list item, makes the list loose)
+  function parseBlocks(md) {
+    const lines = md.replace(/\r\n?/g, '\n').split('\n').map(expandIndent);
+    const blocks = [];
+    let i = 0, sawBlank = false, gap = false;
+    function emit(block) {
+      if (sawBlank && blocks.length) gap = true;
+      sawBlank = false;
+      blocks.push(block);
+    }
+
+    function listBlock() {
+      const first = lines[i].match(LIST_ITEM);
+      const ordered = /\d/.test(first[2]);
+      const delim = first[2].slice(-1);
       const items = [];
-      while (i < lines.length && itemRe.test(lines[i])) {
-        let item = lines[i].match(itemRe)[1];
-        // task list checkboxes (inject HTML after inline() so it isn't escaped)
+      let loose = false;
+      while (i < lines.length && !isHr(lines[i])) {
+        const m = lines[i].match(LIST_ITEM);
+        // a different bullet char or number delimiter starts a new list
+        if (!m || /\d/.test(m[2]) !== ordered || m[2].slice(-1) !== delim) break;
+        if (items.length && items[items.length - 1].blankAfter) loose = true;
+
+        // W = the column where the item's text starts; continuation lines
+        // indented at least W belong to this item (CommonMark's rule)
+        const markerEnd = m[1].length + m[2].length;
+        let W, body;
+        if (m[4] === '') { W = markerEnd + 1; body = ['']; }
+        else if (m[3].length > 4) { W = markerEnd + 1; body = [' '.repeat(m[3].length - 1) + m[4]]; }
+        else { W = markerEnd + m[3].length; body = [m[4]]; }
+        i++;
+
+        while (i < lines.length) {
+          const l = lines[i];
+          if (/^\s*$/.test(l)) {
+            if (body.length === 1 && body[0] === '') {  // empty item, then blank: item over
+              while (i < lines.length && /^\s*$/.test(lines[i])) i++;
+              body.push('');
+              break;
+            }
+            body.push(''); i++; continue;
+          }
+          if (l.match(/^ */)[0].length >= W) { body.push(l.slice(W)); i++; continue; }
+          if (body[body.length - 1] === '') break;  // blank line, then outdented: item over
+          // lazy continuation: unindented text continuing the item's paragraph
+          const inFence = body.filter(isFence).length % 2 === 1;
+          if (!inFence && !interruptsParagraph(l) && !LIST_ITEM.test(l)) { body.push(l); i++; continue; }
+          break;
+        }
+
+        let blankAfter = false;
+        while (body.length > 1 && body[body.length - 1] === '') { body.pop(); blankAfter = true; }
+
+        // task list checkboxes (injected after rendering so they aren't escaped)
         let checkbox = '';
-        const task = item.match(/^\[([ xX])\]\s+(.*)$/);
+        const task = body[0].match(/^\[([ xX])\](?: +(.*)|$)/);
         if (task) {
           checkbox = '<input type="checkbox"' + (task[1] !== ' ' ? ' checked' : '') + ' disabled> ';
-          item = task[2];
+          body[0] = task[2] || '';
         }
-        items.push('<li>' + checkbox + inline(item) + '</li>');
-        i++;
+        // the item's content is a document of its own, so nested lists recurse
+        const parsed = parseBlocks(body.join('\n'));
+        if (parsed.gap) loose = true;  // blank line between two of the item's blocks
+        items.push({ blocks: parsed.blocks, checkbox, blankAfter });
       }
-      html.push((ordered ? '<ol>' : '<ul>') + items.join('') + (ordered ? '</ol>' : '</ul>'));
+
+      const start = ordered ? parseInt(first[2], 10) : 1;
+      const open = ordered ? '<ol' + (start !== 1 ? ' start="' + start + '"' : '') + '>' : '<ul>';
+      emit(open + items.map(it => {
+        let inner = joinBlocks(it.blocks, !loose);
+        if (it.checkbox) inner = inner.replace(/^(<p>)?/, '$1' + it.checkbox);
+        return '<li>' + inner + '</li>';
+      }).join('') + (ordered ? '</ol>' : '</ul>'));
+      // a blank line after the list still separates it from what follows
+      if (items[items.length - 1].blankAfter) sawBlank = true;
     }
 
     while (i < lines.length) {
       const line = lines[i];
 
-      if (/^\s*$/.test(line)) { i++; continue; }
+      if (/^\s*$/.test(line)) { sawBlank = true; i++; continue; }
 
       // fenced code block
       const fence = line.match(/^```(\w*)\s*$/);
@@ -335,7 +419,7 @@
         while (i < lines.length && !/^```\s*$/.test(lines[i])) { buf.push(lines[i]); i++; }
         i++; // skip closing fence
         const cls = fence[1] ? ' class="language-' + fence[1] + '"' : '';
-        html.push('<pre><code' + cls + '>' + escapeHtml(buf.join('\n')) + '</code></pre>');
+        emit('<pre><code' + cls + '>' + escapeHtml(buf.join('\n')) + '</code></pre>');
         continue;
       }
 
@@ -343,13 +427,13 @@
       const h = line.match(/^(#{1,6})\s+(.*)$/);
       if (h) {
         const lvl = h[1].length;
-        html.push('<h' + lvl + '>' + inline(h[2]) + '</h' + lvl + '>');
+        emit('<h' + lvl + '>' + inline(h[2]) + '</h' + lvl + '>');
         i++;
         continue;
       }
 
       // horizontal rule
-      if (/^\s*([-*_])\s*(\1\s*){2,}$/.test(line)) { html.push('<hr>'); i++; continue; }
+      if (isHr(line)) { emit('<hr>'); i++; continue; }
 
       // blockquote
       if (/^\s*>/.test(line)) {
@@ -358,13 +442,12 @@
           buf.push(lines[i].replace(/^\s*>\s?/, ''));
           i++;
         }
-        html.push('<blockquote>' + render(buf.join('\n')) + '</blockquote>');
+        emit('<blockquote>' + render(buf.join('\n')) + '</blockquote>');
         continue;
       }
 
-      // lists
-      if (/^\s*[-*+]\s+/.test(line)) { listBlock(false); continue; }
-      if (/^\s*\d+[.)]\s+/.test(line)) { listBlock(true); continue; }
+      // lists (nested lists are rendered recursively inside each item)
+      if (LIST_ITEM.test(line)) { listBlock(); continue; }
 
       // table
       if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1])) {
@@ -375,21 +458,20 @@
         while (i < lines.length && lines[i].includes('|')) { rows.push(splitRow(lines[i])); i++; }
         let t = '<table><thead><tr>' + head.map(c => '<th>' + inline(c) + '</th>').join('') + '</tr></thead><tbody>';
         for (const r of rows) t += '<tr>' + r.map(c => '<td>' + inline(c) + '</td>').join('') + '</tr>';
-        html.push(t + '</tbody></table>');
+        emit(t + '</tbody></table>');
         continue;
       }
 
       // paragraph: gather consecutive plain lines
       const buf = [line];
       i++;
-      while (i < lines.length && !/^\s*$/.test(lines[i]) &&
-             !/^(#{1,6}\s|```|\s*>|\s*[-*+]\s|\s*\d+[.)]\s)/.test(lines[i])) {
+      while (i < lines.length && !/^\s*$/.test(lines[i]) && !interruptsParagraph(lines[i])) {
         buf.push(lines[i]);
         i++;
       }
-      html.push('<p>' + buf.map(inline).join('<br>') + '</p>');
+      emit({ p: buf.map(inline).join('<br>') });
     }
-    return html.join('\n');
+    return { blocks, gap };
   }
 
   /* ---------- Persistence ---------- */
@@ -531,12 +613,49 @@
     editor.focus();
   });
 
-  // Tab inserts two spaces instead of leaving the editor
+  // Tab / Shift+Tab on a list item nests or un-nests it at the column
+  // CommonMark expects: under the previous item's text, e.g. 3 spaces under
+  // "1. " rather than a fixed 2, so the exported .md nests the same way in
+  // any CommonMark app. Returns false when the caret isn't on a list item.
+  function indentListItem(outdent) {
+    const v = editor.value, s = editor.selectionStart, t = editor.selectionEnd;
+    const lineStart = v.lastIndexOf('\n', s - 1) + 1;
+    let lineEnd = v.indexOf('\n', s);
+    if (lineEnd < 0) lineEnd = v.length;
+    if (t > lineEnd) return false;  // selection spans several lines
+    const ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)/;
+    const m = v.slice(lineStart, lineEnd).match(ITEM);
+    if (!m) return false;
+    const cur = m[1].length;
+    let target = null;
+    const above = v.slice(0, lineStart).split('\n');
+    for (let k = above.length - 1; k >= 0; k--) {
+      const p = above[k].match(ITEM);
+      if (!p) {
+        if (/^\s*$/.test(above[k]) || /^ /.test(above[k])) continue;  // blanks, continuation lines
+        break;  // unindented text: the list starts below here
+      }
+      const pInd = p[1].length;
+      const pText = pInd + p[2].length + (p[3] === '' || p[3].length > 4 ? 1 : p[3].length);
+      if (!outdent && pInd <= cur) { if (pText > cur) target = pText; break; }  // nest under it
+      if (outdent && pInd < cur) { target = pInd; break; }  // become its sibling
+    }
+    if (target === null && outdent && cur > 0) target = 0;
+    if (target === null) return true;  // already as deep/shallow as it can go
+    const d = target - cur;
+    editor.setRangeText(' '.repeat(target), lineStart, lineStart + cur);
+    editor.setSelectionRange(Math.max(lineStart, s + d), Math.max(lineStart, t + d));
+    return true;
+  }
+
   editor.addEventListener('keydown', (e) => {
     if (e.key === 'Tab') {
       e.preventDefault();
-      const s = editor.selectionStart, t = editor.selectionEnd;
-      editor.setRangeText('  ', s, t, 'end');
+      if (!indentListItem(e.shiftKey)) {
+        if (e.shiftKey) return;
+        // elsewhere, Tab inserts two spaces instead of leaving the editor
+        editor.setRangeText('  ', editor.selectionStart, editor.selectionEnd, 'end');
+      }
       updatePreview();
       scheduleSave();
     }
@@ -577,11 +696,23 @@
     '- Unordered lists for everything else',
     '- Use `-`, `*`, or `+`',
     '',
+    '### Nested lists',
+    '',
+    '- Indent a line under the item above it to nest it',
+    '  - Press `Tab` on a list line to nest it',
+    '  - Press `Shift + Tab` to move it back out',
+    '    - Nest as deep as you like',
+    '- Mix numbers and bullets',
+    '  1. A numbered step inside a bullet',
+    '  2. Another step',
+    '     - A bullet inside the step',
+    '',
     '### Task lists',
     '',
     '- [x] Open nomd',
     '- [x] Read this welcome doc',
     '- [ ] Replace it with your own words',
+    '  - [ ] Tasks can nest too',
     '- [ ] Press `Cmd/Ctrl + S` to download',
     '',
     '### Code blocks',
@@ -603,7 +734,7 @@
     '## Getting started',
     '',
     '1. Name your file in the box at the top',
-    '2. Delete this text or click New at the top',
+    '2. Delete this text or click Clear at the top',
     '3. Write something great',
     '',
     'Happy writing!',
