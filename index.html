@@ -32,6 +32,8 @@
   header {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 12px;
     padding: 10px 16px;
     background: var(--panel);
@@ -48,31 +50,15 @@
     font-size: 13px;
     flex: 0 1 220px;
     min-width: 70px;
+    margin-right: auto;
     outline: none;
   }
   #filename:focus { border-color: var(--accent); }
-  .spacer { flex: 1; }
   #status {
     font-size: 12px;
     color: var(--muted);
     text-align: right;
     white-space: nowrap;
-  }
-  @media (max-width: 640px) {
-    header { gap: 6px; padding: 10px; flex-wrap: wrap; }
-    button, a.btn { padding: 6px 9px; font-size: 12px; }
-    #status { display: none; }
-    header .bl { display: none; }
-    #filename { flex: 1 1 120px; }
-    /* >=16px text stops iOS Safari from auto-zooming when a field gets focus */
-    header #filename, main #editor { font-size: 16px; }
-    header #viewToggleBtn { display: inline-block; }
-    /* one pane at a time: edit mode by default, read mode when toggled */
-    #editor, #preview { flex-basis: 100%; width: 100%; }
-    #editor { border-right: none; }
-    #preview { display: none; }
-    body.view-read #editor { display: none; }
-    body.view-read #preview { display: block; }
   }
   button, a.btn {
     background: var(--bg);
@@ -94,7 +80,19 @@
     font-weight: 600;
   }
   button.primary:hover { filter: brightness(1.1); color: #fff; }
-  #viewToggleBtn { display: none; }  /* shown only on phone widths */
+  #viewToggleBtn {
+    display: inline-grid;
+    justify-items: center;
+    white-space: nowrap;
+  }
+  #viewToggleBtn::after {
+    content: "Edit+Read";
+    visibility: hidden;
+    height: 0;
+    overflow: hidden;
+    pointer-events: none;
+    user-select: none;
+  }
 
   main {
     flex: 1;
@@ -121,6 +119,26 @@
     caret-color: var(--accent);
   }
   #preview { background: var(--bg); line-height: 1.7; font-size: 15px; }
+
+  body.view-edit #editor { flex-basis: 100%; width: 100%; border-right: none; border-bottom: none; }
+  body.view-edit #preview { display: none; }
+  body.view-read #editor { display: none; }
+  body.view-read #preview { flex-basis: 100%; width: 100%; }
+
+  @media (max-width: 640px) {
+    header { gap: 6px; padding: 10px; }
+    button, a.btn { padding: 6px 9px; font-size: 12px; }
+    #status { display: none; }
+    #filename { flex: 1 1 120px; }
+    /* >=16px text stops iOS Safari from auto-zooming when a field gets focus */
+    header #filename, main #editor { font-size: 16px; }
+    /* stack panes vertically when both are shown on narrow screens */
+    main { flex-direction: column; }
+    #editor, #preview { flex-basis: 50%; width: 100%; min-height: 0; }
+    #editor { border-right: none; border-bottom: 1px solid var(--border); }
+    body.view-edit #editor, body.view-read #preview { flex-basis: 100%; }
+    body.view-edit #editor { border-bottom: none; }
+  }
 
   /* Preview typography */
   #preview h1, #preview h2 { border-bottom: 1px solid var(--border); padding-bottom: .3em; }
@@ -225,14 +243,13 @@
 <header>
   <div class="logo">nomd</div>
   <input id="filename" type="text" spellcheck="false" placeholder="filename.md">
-  <div class="spacer"></div>
   <span id="status"></span>
-  <button id="viewToggleBtn" title="Switch between editing and reading (phone view)">Editing Mode</button>
+  <button id="viewToggleBtn" type="button" title="Switch view mode (Edit, Read, Edit+Read)">Edit+Read</button>
   <button id="openBtn" title="Open a .md file from your computer">Open</button>
   <input id="fileInput" type="file" accept=".md,.markdown,.txt,.text,text/markdown,text/plain" style="display:none">
   <button id="newBtn" title="Clear the editor and start fresh">Clear</button>
   <button id="exampleBtn" title="Restore the example document">Example</button>
-  <button id="downloadBtn" class="primary" title="Download as .md file"><span class="bl">Download </span>.md</button>
+  <button id="downloadBtn" class="primary" title="Download as .md file">Download</button>
 </header>
 
 <main>
@@ -510,8 +527,9 @@
   // panes can't bounce a position back and forth. (Safari fires that echo
   // late and rounds scrollTop to whole pixels, which made the page creep up.)
   let activePane = editor;
+  let currentView = 'both';
   function syncScroll(from, to) {
-    if (from !== activePane) return;
+    if (from !== activePane || currentView !== 'both') return;
     const fromMax = from.scrollHeight - from.clientHeight;
     const toMax = to.scrollHeight - to.clientHeight;
     const ratio = fromMax > 0 ? Math.min(Math.max(from.scrollTop / fromMax, 0), 1) : 0;
@@ -590,11 +608,39 @@
     if (editor.value.trim() && !confirm('Open "' + file.name + '"? This will replace the current document.')) return;
     openFile(file);
   });
+  const VIEW_MODES = ['edit', 'read', 'both'];
+  const VIEW_LABELS = { edit: 'Edit', read: 'Read', both: 'Edit+Read' };
   const viewToggleBtn = document.getElementById('viewToggleBtn');
+  const mobileQuery = window.matchMedia('(max-width: 640px)');
+  let userSetView = false;
+
+  function setView(mode, { focus = false } = {}) {
+    if (!VIEW_LABELS[mode]) mode = 'both';
+    let from = null, to = null;
+    if (currentView === 'edit' && mode !== 'edit') { from = editor; to = preview; }
+    else if (currentView === 'read' && mode !== 'read') { from = preview; to = editor; }
+    let ratio = null;
+    if (from) {
+      const fromMax = from.scrollHeight - from.clientHeight;
+      ratio = fromMax > 0 ? Math.min(Math.max(from.scrollTop / fromMax, 0), 1) : 0;
+    }
+    currentView = mode;
+    document.body.classList.toggle('view-edit', mode === 'edit');
+    document.body.classList.toggle('view-read', mode === 'read');
+    viewToggleBtn.textContent = VIEW_LABELS[mode];
+    if (to && ratio !== null) {
+      const toMax = to.scrollHeight - to.clientHeight;
+      to.scrollTop = Math.round(ratio * toMax);
+    }
+    if (focus && mode === 'edit') editor.focus();
+  }
   viewToggleBtn.addEventListener('click', () => {
-    const reading = document.body.classList.toggle('view-read');
-    viewToggleBtn.textContent = reading ? 'Reading mode' : 'Editing mode';
-    if (!reading) editor.focus();
+    userSetView = true;
+    const next = VIEW_MODES[(VIEW_MODES.indexOf(currentView) + 1) % VIEW_MODES.length];
+    setView(next, { focus: true });
+  });
+  mobileQuery.addEventListener('change', (e) => {
+    if (!userSetView) setView(e.matches ? 'edit' : 'both');
   });
   document.getElementById('newBtn').addEventListener('click', () => {
     if (editor.value.trim() && !confirm('Clear the editor? Your current document will be erased.')) return;
@@ -741,6 +787,7 @@
   filenameInput.value = (savedName && !isAutoDateName(savedName)) ? savedName : defaultName();
   editor.value = savedContent !== null ? savedContent : EXAMPLE;
   updatePreview();
+  setView(mobileQuery.matches ? 'edit' : 'both');
   statusEl.textContent = savedContent !== null ? 'Restored' : '';
 })();
 </script>
