@@ -94,6 +94,8 @@
     user-select: none;
   }
 
+  .label-short { display: none; }
+
   main {
     flex: 1;
     display: flex;
@@ -125,10 +127,19 @@
   body.view-read #editor { display: none; }
   body.view-read #preview { flex-basis: 100%; width: 100%; }
 
+  /* Tablet: hide status and shorten button labels before the header wraps */
+  @media (max-width: 880px) {
+    header { gap: 8px; }
+    #filename { flex-basis: 160px; }
+    #status { display: none; }
+    .label-full { display: none; }
+    .label-short { display: inline; }
+  }
+
+  /* Mobile: default to Edit mode and stack panes when Edit+Read is active */
   @media (max-width: 640px) {
     header { gap: 6px; padding: 10px; }
     button, a.btn { padding: 6px 9px; font-size: 12px; }
-    #status { display: none; }
     #filename { flex: 1 1 120px; }
     /* >=16px text stops iOS Safari from auto-zooming when a field gets focus */
     header #filename, main #editor { font-size: 16px; }
@@ -248,8 +259,8 @@
   <button id="openBtn" title="Open a .md file from your computer">Open</button>
   <input id="fileInput" type="file" accept=".md,.markdown,.txt,.text,text/markdown,text/plain" style="display:none">
   <button id="newBtn" title="Clear the editor and start fresh">Clear</button>
-  <button id="exampleBtn" title="Restore the example document">Example</button>
-  <button id="downloadBtn" class="primary" title="Download as .md file">Download</button>
+  <button id="exampleBtn" title="Restore the example document"><span class="label-full">Example</span><span class="label-short">Ex</span></button>
+  <button id="downloadBtn" class="primary" title="Download as .md file"><span class="label-full">Download</span><span class="label-short">DL</span></button>
 </header>
 
 <main>
